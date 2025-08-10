@@ -1,0 +1,177 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>BTC Transparency Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <h1>BTC Transparency Dashboard</h1>
+      <p class="subtitle">Read-only public on-chain balance & USD value — educational use only</p>
+      <button id="themeToggle" class="btn small">Dark mode</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="card">
+      <label class="label">Bitcoin address</label>
+      <input id="addr" type="text" value="bc1qfpgc439xewpv4al4mrcmdzejjrm8fp8m6lxh7f" />
+      <div class="row">
+        <button id="checkBtn" class="btn">Check Balance</button>
+        <button id="copyBtn" class="btn ghost">Copy Address</button>
+      </div>
+      <p class="note">This tool only reads public blockchain data. Do not send funds to addresses shown here for any investment purpose.</p>
+    </section>
+
+    <section class="card stats">
+      <div>
+        <div class="label">On-chain balance</div>
+        <div class="value" id="btcBalance">-- BTC</div>
+      </div>
+      <div>
+        <div class="label">Estimated USD value</div>
+        <div class="value" id="usdBalance">-- USD</div>
+      </div>
+      <div>
+        <div class="label">BTC → USD rate</div>
+        <div class="value" id="btcPrice">-- USD</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h3>BTC Price — Last 7 Days</h3>
+      <canvas id="priceChart" height="120"></canvas>
+    </section>
+
+    <section class="card small">
+      <h4>Project notes</h4>
+      <ul>
+        <li>Data sources: Blockstream API (on-chain UTXO), CoinGecko (market prices).</li>
+        <li>Auto-refreshes every 60 seconds.</li>
+        <li>For production use, consider a backend proxy and API keys to avoid rate limits.</li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <small>Read-only transparency dashboard • Educational use • MIT License</small>
+    </div>
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script>
+    // Utilities
+    async function fetchJSON(url) {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Network response was not ok for ' + url);
+      return res.json();
+    }
+
+    async function fetchBTCPriceUSD() {
+      const data = await fetchJSON('https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd');
+      return data.bitcoin.usd;
+    }
+
+    async function fetchAddressSats(address) {
+      // Blockstream API: returns UTXOs with 'value' in satoshis
+      const url = `https://blockstream.info/api/address/${address}/utxo`;
+      const utxos = await fetchJSON(url);
+      return utxos.reduce((acc, u) => acc + (u.value || 0), 0);
+    }
+
+    function satsToBTC(sats) { return sats / 1e8; }
+
+    // DOM helpers
+    const addrEl = document.getElementById('addr');
+    const btcBalanceEl = document.getElementById('btcBalance');
+    const usdBalanceEl = document.getElementById('usdBalance');
+    const btcPriceEl = document.getElementById('btcPrice');
+    const checkBtn = document.getElementById('checkBtn');
+    const copyBtn = document.getElementById('copyBtn');
+
+    async function updateDashboard() {
+      const addr = addrEl.value.trim();
+      if (!addr) return;
+      btcBalanceEl.textContent = 'Loading...';
+      usdBalanceEl.textContent = 'Loading...';
+      btcPriceEl.textContent = 'Loading...';
+      try {
+        const [sats, priceUsd] = await Promise.all([
+          fetchAddressSats(addr),
+          fetchBTCPriceUSD()
+        ]);
+        const btc = satsToBTC(sats);
+        const usd = btc * priceUsd;
+        btcBalanceEl.textContent = btc.toFixed(8) + ' BTC';
+        usdBalanceEl.textContent = '$' + usd.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+        btcPriceEl.textContent = '$' + priceUsd.toLocaleString(undefined, {minimumFractionDigits:2, maximumFractionDigits:2});
+      } catch (err) {
+        btcBalanceEl.textContent = '-- BTC';
+        usdBalanceEl.textContent = '-- USD';
+        btcPriceEl.textContent = '-- USD';
+        alert('Error fetching data: ' + err.message + '\nCheck the address and your network connection.');
+      }
+    }
+
+    checkBtn.addEventListener('click', updateDashboard);
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(addrEl.value.trim());
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => copyBtn.textContent = 'Copy Address', 1500);
+      } catch (e) {
+        alert('Copy failed: ' + e.message);
+      }
+    });
+
+    // Auto-refresh
+    setInterval(updateDashboard, 60000);
+
+    // Chart
+    async function loadChart() {
+      try {
+        const res = await fetch('https://api.coingecko.com/api/v3/coins/bitcoin/market_chart?vs_currency=usd&days=7');
+        const data = await res.json();
+        const prices = data.prices.map(p => ({ time: new Date(p[0]), value: p[1] }));
+        const ctx = document.getElementById('priceChart').getContext('2d');
+        window.priceChart = new Chart(ctx, {
+          type: 'line',
+          data: {
+            labels: prices.map(p => p.time.toLocaleDateString()),
+            datasets: [{
+              label: 'BTC Price (USD)',
+              data: prices.map(p => p.value),
+              borderColor: '#0066cc',
+              backgroundColor: 'rgba(0,102,204,0.08)',
+              tension: 0.25,
+              pointRadius: 0
+            }]
+          },
+          options: {
+            responsive: true,
+            plugins: { legend: { display: false } },
+            scales: { x: { display: true }, y: { display: true } }
+          }
+        });
+      } catch (err) {
+        console.warn('Chart load failed:', err);
+      }
+    }
+
+    // Theme toggle (dark mode)
+    const themeToggle = document.getElementById('themeToggle');
+    themeToggle.addEventListener('click', () => {
+      document.documentElement.classList.toggle('dark');
+      themeToggle.textContent = document.documentElement.classList.contains('dark') ? 'Light mode' : 'Dark mode';
+    });
+
+    // Initial
+    updateDashboard();
+    loadChart();
+  </script>
+</body>
+</html>
